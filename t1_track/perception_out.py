@@ -7,6 +7,7 @@ boundaries.csv) gives everything T1 would produce; T2 -> T3 -> T4 run unchanged.
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,3 +76,62 @@ def write_perception_track(out_dir: str | Path, data: np.ndarray, info: dict,
     }
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return csv_path, meta_path
+
+
+# ---------------------------------------------------------------- race day: Fatma's READY file
+# Her tool writes READY into the track folder as its very last step, only after the whole folder
+# loads and passes her hash checks (it deletes an old READY when it starts). READY exists only in
+# the SOURCE folder (~/ros2_ws/src/apex_track/tracks/<name>/), never in install/share -- so on race
+# day the track must be given by that exact path. closed1 and Levine have no READY.
+
+def read_ready(folder) -> dict | None:
+    """Fatma's READY file in a track folder -> {"track_id": ..., "track_hash": ..., ...}.
+    None = no READY yet (her tool is still writing the folder)."""
+    path = Path(folder) / "READY"
+    if not path.exists():
+        return None
+    ready = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:                                  # skip lines without "="
+            ready[key.strip()] = value.strip()
+    return ready
+
+
+def ready_made(ready: dict) -> datetime | None:
+    """READY's made= time (her format 2026-11-21T18:38:18Z, UTC). None if missing or unreadable."""
+    try:
+        return datetime.strptime(ready["made"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError):
+        return None
+
+
+def is_fresh(ready: dict, newer_than: datetime | None) -> bool:
+    """True if READY was made at or after newer_than (None = any READY counts).
+    made has whole seconds only, so newer_than is cut to whole seconds too.
+    A READY with no readable made time is treated as old (her tool always writes one)."""
+    if newer_than is None:
+        return True
+    made = ready_made(ready)
+    return made is not None and made >= newer_than.replace(microsecond=0)
+
+
+def wait_for_ready(folder, poll_s: float = 0.5, timeout_s: float | None = None, sleep=time.sleep,
+                   newer_than: datetime | None = None) -> dict:
+    """Check every poll_s seconds until a READY made at/after newer_than exists, then return it.
+    newer_than = when our program started (before the test lap): an older READY is left over from an
+    earlier run and is ignored. timeout_s=None waits forever; otherwise TimeoutError after that long."""
+    waited = 0.0
+    while (ready := read_ready(folder)) is None or not is_fresh(ready, newer_than):
+        if timeout_s is not None and waited >= timeout_s:
+            raise TimeoutError(f"no new READY in {folder} after {waited:.1f} s")
+        sleep(poll_s)
+        waited += poll_s
+    return ready
+
+
+def ready_problems(info: dict, ready: dict) -> list[str]:
+    """Differences between the loaded track (info from load_perception_track) and READY. [] = all match."""
+    return [f"{key}: READY says {ready.get(key)!r}, the folder gives {info[key]!r}"
+            for key in ("track_id", "track_hash", "boundary_hash")
+            if ready.get(key) != info[key]]

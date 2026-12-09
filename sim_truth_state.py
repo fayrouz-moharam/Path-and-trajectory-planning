@@ -8,7 +8,8 @@ This node replaces that whole chain with one cheap step, so our planning node ca
         -> apex_track projection (the same one her state node uses) -> s_abs, e_y, e_psi, lap
         -> /state_estimate (apex_msgs/StateEstimate, contract v0.3, mode OK, our track's hash)
 
-Her obstacle node and test driver work unchanged (the driver steers from the true odometry anyway; the
+Also forwards the true odometry to /odom/ekf_local (her EKF's topic), because her scan de-skew
+needs it -- without it no scan is de-skewed. Her obstacle node and test driver work unchanged (the driver steers from the true odometry anyway; the
 obstacle node needs a /state_estimate with mode OK). It does NOT test her localization -- that is hers.
 Never run it on the car (there is no /ego_racecar/odom there, so it would just stay silent).
 
@@ -27,6 +28,8 @@ from pathlib import Path
 TRACK = "closed1"                   # apex_track track folder (must be the simulator's map)
 ODOM_TOPIC = "/ego_racecar/odom"    # the simulator's true odometry
 STATE_TOPIC = "/state_estimate"     # what her state node would publish
+EKF_ODOM_TOPIC = "/odom/ekf_local"  # her local EKF's odometry: her scan_deskew needs it (else no scan is
+PUBLISH_EKF_ODOM = True             # de-skewed); we forward the true odometry there unchanged. False = off
 PUBLISH_HZ = 100.0                  # her rate (the simulator's odometry comes faster: thinned to this)
 SCHEMA = "apex-state-estimate/1.1"  # contract v0.3
 VALID_FOR_MS = 50                   # contract v0.3
@@ -91,11 +94,15 @@ def main() -> int:
             super().__init__("sim_truth_state")
             self.pub = self.create_publisher(StateEstimate, STATE_TOPIC, 10)
             self.create_subscription(Odometry, ODOM_TOPIC, self.on_odom, 10)
+            self.ekf_pub = self.create_publisher(Odometry, EKF_ODOM_TOPIC, 50) if PUBLISH_EKF_ODOM else None
             self.last_us = -10**18
             self.get_logger().info(f"SIMULATOR ONLY: {ODOM_TOPIC} -> {STATE_TOPIC} on track {truth.track.track_id} "
-                                   f"(hash {truth.track.track_hash}), {PUBLISH_HZ:.0f} Hz, mode OK")
+                                   f"(hash {truth.track.track_hash}), {PUBLISH_HZ:.0f} Hz, mode OK"
+                                   + (f"; also -> {EKF_ODOM_TOPIC} for her scan de-skew" if PUBLISH_EKF_ODOM else ""))
 
         def on_odom(self, odom):
+            if self.ekf_pub is not None:
+                self.ekf_pub.publish(odom)                       # every message, unthinned (de-skew interpolates)
             t_us = odom.header.stamp.sec * 1_000_000 + odom.header.stamp.nanosec // 1000
             if t_us - self.last_us < 1e6 / PUBLISH_HZ - 500:     # thin to PUBLISH_HZ (0.5 ms slack)
                 return

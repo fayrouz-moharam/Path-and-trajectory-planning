@@ -15,7 +15,7 @@ T5 part = t5_reference: the racing line + speeds seen from perception's centre l
 T6 part = t6_feasibility: the full-lap gate -- can control's agreed car drive that file? ->
           t6/feasibility_report.json (+ t6.png). Limits are control's synthetic values (t6_feasibility/checks.py).
 
-Exit code: 0 = all fine, 2 = no track (apex_track not installed / bad track folder),
+Exit code: 0 = all fine, 2 = no track (apex_track not installed / bad track folder / folder doesn't match READY),
 3 = T2 rejected the track, 4 = T3 did not settle, 5 = speed profile leaves the shared 0.5-6.0 m/s
 domain, 6 = planning_reference failed its self-checks (files still written, meta "valid": false),
 7 = the full-lap gate failed (the report says which check, the worst value and where).
@@ -23,6 +23,7 @@ domain, 6 = planning_reference failed its self-checks (files still written, meta
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -30,13 +31,17 @@ import numpy as np
 import run_t1_t2
 import run_t1_t2_t3
 import run_t1_t2_t3_t4
-from t1_track.perception_out import load_perception_track, write_perception_track
+from t1_track.perception_out import (load_perception_track, ready_problems, wait_for_ready,
+                                     write_perception_track)
 from t5_reference import build_meta, build_reference, centerline_from_apex, write_reference
 from t6_feasibility import gate_apex, margins, print_report, write_report
 
 # ============================================================== SETTINGS
 TRACK = "closed1"             # track folder inside apex_track/tracks/ ("closed1", "levine", later our own)
 TRACK_YAML = None             # or a full path to a track.yaml elsewhere (overrides TRACK)
+WAIT_FOR_READY = False        # race day: wait for Fatma's READY file in the track folder, then check
+                              # its hashes (closed1/Levine have none). Set TRACK_YAML to the src/ path.
+                              # Start the run BEFORE the test lap: a READY older than the start is ignored.
 D_MIN = 0.1                   # apex_track's tight-corner limit on the inside walls (None = raw walls)
 OUT_DIR = Path(f"out/run_perception_{TRACK}")
 PLOT = True
@@ -50,13 +55,27 @@ def find_track_yaml(track: str) -> Path:
 
 
 def run_perception(out_dir: Path, *, track: str = TRACK, track_yaml: Path | None = TRACK_YAML,
-                   d_min: float | None = D_MIN) -> int:
-    """Perception's track -> out_dir/track.csv + track_meta.json (the T1 step)."""
+                   d_min: float | None = D_MIN, wait_ready: bool = WAIT_FOR_READY,
+                   ready_newer_than: datetime | None = None) -> int:
+    """Perception's track -> out_dir/track.csv + track_meta.json (the T1 step).
+    wait_ready: first wait for Fatma's READY file, then refuse the track if it doesn't match READY.
+    Only a READY made at/after ready_newer_than counts (default: now = when this run started), so a
+    READY left over from an earlier run is ignored -> start this BEFORE the test lap."""
+    started = datetime.now(timezone.utc)
     try:
         yaml_path = Path(track_yaml) if track_yaml else find_track_yaml(track)
+        if wait_ready:
+            print(f"  waiting for READY in {yaml_path.parent} ...")
+            newer_than = ready_newer_than or started
+            print(f"  only a READY made at/after {newer_than:%Y-%m-%d %H:%M:%S} UTC counts")
+            ready = wait_for_ready(yaml_path.parent, newer_than=newer_than)
+            print(f"  READY: {ready}")
         data, info = load_perception_track(yaml_path, d_min=d_min)
     except (ImportError, OSError, ValueError) as e:
         print(f"no track from perception: {e}", file=sys.stderr)
+        return 2
+    if wait_ready and (problems := ready_problems(info, ready)):
+        print("track folder does not match its READY file:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 2
     csv_path, meta_path = write_perception_track(out_dir, data, info, yaml_path)
     print(f"  track {info['track_id']} from {yaml_path}")
@@ -69,10 +88,10 @@ def run_perception(out_dir: Path, *, track: str = TRACK, track_yaml: Path | None
 
 
 def run(out_dir: Path = OUT_DIR, *, track: str = TRACK, track_yaml: Path | None = TRACK_YAML,
-        d_min: float | None = D_MIN, plot: bool = PLOT) -> int:
+        d_min: float | None = D_MIN, plot: bool = PLOT, wait_ready: bool = WAIT_FOR_READY) -> int:
     out_dir = Path(out_dir)
     print("===== T1: track from perception (apex_track)")
-    if run_perception(out_dir / "track", track=track, track_yaml=track_yaml, d_min=d_min):
+    if run_perception(out_dir / "track", track=track, track_yaml=track_yaml, d_min=d_min, wait_ready=wait_ready):
         return 2
     track_csv = out_dir / "track" / "track.csv"
 
