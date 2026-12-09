@@ -8,6 +8,7 @@ find_package(std_msgs REQUIRED)
 # .msg file -> Python + C++ message code
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ReferenceTrajectory.msg"
+  "msg/PlanningStatus.msg"
   DEPENDENCIES std_msgs
 )
 

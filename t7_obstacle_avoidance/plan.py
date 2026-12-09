@@ -22,7 +22,7 @@ from t7_avoidance.speed_policy import STOP_MARGIN_M, stop_speed
 
 from . import detour as D
 from .dp import dp_path, sides
-from .grid import build_grid, window
+from .grid import WALL_MARGIN, build_grid, window
 
 METHOD = "fastest"       # "fastest": build graph AND sampling, check both, send the quicker that passes (~6 ms).
                          # "sampling" / "graph": only that one (sampling ~4 ms), graph as the backup if it fails.
@@ -103,13 +103,15 @@ def _cycle_plan(w, delta, lo, hi, s_abs, vx, v_cap, n, dt):
 
 
 def plan_cycle(ko, s_abs, e_y, vx, ref, walls, kappa_at, memory: Memory | None = None, method: str = METHOD,
-               n: int = PREVIEW_STEPS, dt: float = PREVIEW_DT, track_hash=None, ref_track_hash=None):
-    """One cycle. Returns (CyclePlan, info). memory is updated in place (pass the same one every cycle)."""
+               n: int = PREVIEW_STEPS, dt: float = PREVIEW_DT, track_hash=None, ref_track_hash=None,
+               wall_margin: float = WALL_MARGIN):
+    """One cycle. Returns (CyclePlan, info). memory is updated in place (pass the same one every cycle).
+    wall_margin = how far the car's centre keeps from the walls (grid.window; larger in LIMITED)."""
     memory = memory if memory is not None else Memory()
     if memory.epoch != ko.list_epoch:                                   # perception restarted its list
         memory.epoch, memory.side = ko.list_epoch, {}
     memory.side = {k: v for k, v in memory.side.items() if any(z.id == k and z.s_to > s_abs for z in ko.zones)}
-    w = window(s_abs, ref, walls, kappa_at, h=min(8.0, ko.horizon_m))
+    w = window(s_abs, ref, walls, kappa_at, h=min(8.0, ko.horizon_m), margin=wall_margin)
     grid = build_grid(w, ko.zones)
     _lock_sides(grid, ko.zones, memory, s_abs)
     e_prev = None
@@ -150,7 +152,7 @@ def plan_cycle(ko, s_abs, e_y, vx, ref, walls, kappa_at, memory: Memory | None =
             info["rejected"][m] = "leaves the corridor"
             continue
         plan, win = _cycle_plan(w, delta, lo, hi, s_abs, vx, v_cap, n, dt)
-        verdict = check_cycle(plan, s_abs, e_y, track_hash, ref_track_hash)
+        verdict = check_cycle(plan, s_abs, e_y, track_hash, ref_track_hash, wall_margin)
         if verdict.level == "FAIL":
             info["rejected"][m] = "; ".join(verdict.reasons)
             continue
@@ -162,7 +164,7 @@ def plan_cycle(ko, s_abs, e_y, vx, ref, walls, kappa_at, memory: Memory | None =
         delta = D.graph_detour(w.s, w.e_ref, lo, hi, dp.e)
         if delta is not None:
             plan, win = _cycle_plan(w, delta, lo, hi, s_abs, vx, v_cap, n, dt)
-            if check_cycle(plan, s_abs, e_y, track_hash, ref_track_hash).level != "FAIL":
+            if check_cycle(plan, s_abs, e_y, track_hash, ref_track_hash, wall_margin).level != "FAIL":
                 best = (D.traverse_time(w.s, w.e_ref + delta, w.kappa_c, vx, v_cap), "graph (fallback)", plan, win)
     if best is None:                                                    # nothing valid: racing line, slow down
         plan, win = _cycle_plan(w, np.zeros_like(w.s), lo, hi, s_abs, vx, min(v_cap, V_MIN), n, dt)

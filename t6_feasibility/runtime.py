@@ -18,8 +18,10 @@ from .checks import STEER_MAX, V_MAX, V_MIN, WALL_MARGIN, WHEELBASE
 
 # ================================================================ THRESHOLDS
 MIN_CORRIDOR = 0.05                      # m: the corridor must stay at least this wide at every preview stage
-BODY_SLACK = WALL_MARGIN - 0.15          # m: car centre may be this far outside its corridor before its body
+HALF_CAR = 0.15                          # m: car centre to its side
+BODY_SLACK = WALL_MARGIN - HALF_CAR      # m: car centre may be this far outside its corridor before its body
                                          #    reaches a wall (the 0.10 m buffer): up to here WARN, beyond FAIL
+                                         #    (with another corridor margin: wall_margin - HALF_CAR, see check_cycle)
 KAPPA_MAX = math.tan(STEER_MAX) / WHEELBASE   # 1/m, sharpest curvature the wheels can steer (1.41)
 PREVIEW_STEPS = 8        # control's preview: 8 steps ...
 PREVIEW_DT = 0.1         # ... of 0.1 s (their 10 Hz release, 0.8 s ahead)
@@ -53,9 +55,15 @@ class Verdict:
 
 
 def check_cycle(plan: CyclePlan, s_abs: float, e_y: float, track_hash: str | None,
-                ref_track_hash: str | None) -> Verdict:
+                ref_track_hash: str | None, wall_margin: float = WALL_MARGIN) -> Verdict:
     """The 8 runtime checks on one cycle. s_abs, e_y, track_hash = the car's StateEstimate;
-    ref_track_hash = the reference's (PlanningReference.meta["track_hash"])."""
+    ref_track_hash = the reference's (PlanningReference.meta["track_hash"]).
+    wall_margin = the margin the plan's corridor was built with (walls - wall_margin). Check 6 needs it:
+    the car's BODY reaches the wall only when its centre is more than wall_margin - HALF_CAR outside the
+    corridor. And a car outside only the EXTRA part of a wider margin (LIMITED) is still inside the normal
+    corridor: nothing is wrong, Half B is already steering it inwards -> no WARN either."""
+    body_slack = wall_margin - HALF_CAR
+    extra = max(wall_margin - WALL_MARGIN, 0.0)     # 0 normally; 0.10 m in LIMITED
     arrays = (plan.s, plan.e_y_ref, plan.e_psi_ref, plan.kappa_ref, plan.v_ref, plan.e_y_min, plan.e_y_max)
     # 1. no broken numbers -- checked first: nothing else can be trusted with a NaN in it
     if not (all(np.all(np.isfinite(a)) for a in arrays) and all(map(math.isfinite, (s_abs, e_y, plan.v_cap)))):
@@ -79,9 +87,9 @@ def check_cycle(plan: CyclePlan, s_abs: float, e_y: float, track_hash: str | Non
         fail.append(f"e_y_ref {out[i] * 100:.1f} cm outside its corridor at s {plan.s[i]:.2f}")
     # 6. the car itself is inside its corridor (stage 0 = where the car is)
     car_out = max(plan.e_y_min[0] - e_y, e_y - plan.e_y_max[0])
-    if car_out > BODY_SLACK:
+    if car_out > body_slack:
         fail.append(f"car {car_out * 100:.1f} cm outside its corridor at s {s_abs:.2f}: its body reaches the wall")
-    elif car_out > 0:
+    elif car_out > extra:
         warn.append(f"car {car_out * 100:.1f} cm outside its corridor at s {s_abs:.2f} (body still clear of the wall)")
     # 7. the wheels can steer it
     i = int(np.argmax(np.abs(plan.kappa_ref)))

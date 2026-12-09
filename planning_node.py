@@ -30,7 +30,7 @@ import numpy as np
 from t5_reference import PlanningReference
 from t6_feasibility.checks import WALL_MARGIN
 from t6_feasibility.runtime import FAIL, WARN, CyclePlan, Verdict, check_cycle
-from t7_avoidance.perception_obstacles import (CarState, ObstacleMemory, keep_outs, obstacles_from_ros,
+from t7_avoidance.perception_obstacles import (FULL, CarState, ObstacleMemory, keep_outs, obstacles_from_ros,
                                                state_from_ros)
 from t7_avoidance.speed_policy import SpeedCap, speed_cap, with_speed_cap
 from t7_avoidance.types import KeepOuts
@@ -56,6 +56,13 @@ PUBLISH_LOCAL_REFERENCE = True      # every cycle: Half B's plan 8 m ahead (vali
 LOCAL_REFERENCE_TOPIC = "/planning/local_reference"
 MSG_PACKAGE = "apex_planning_msgs"  # where ReferenceTrajectory lives: ours (ros/apex_planning_msgs) until the
                                     # team's apex_interfaces exists -> then just change this name
+SUPERVISOR_STATE_TOPIC = "/supervisor/state"  # the supervisor's state name (std_msgs/String, placeholder)
+PUBLISH_STATUS = True               # every cycle: how planning judges its plan (PlanningStatus), for the supervisor
+STATUS_TOPIC = "/planning/status"
+LIMITED_SPEED_CAP = 2.0             # m/s while the supervisor says LIMITED (decision 2: the same number as
+                                    # limited_speed_cap_mps in apex_supervisor's yaml; tune both together)
+LIMITED_WALL_MARGIN = 0.35          # m car centre to wall while LIMITED (normally WALL_MARGIN 0.25; decision 2,
+                                    # = limited_wall_margin_m in apex_supervisor's yaml)
 # =======================================================================
 
 MODE_NAMES = ["INIT", "OK", "DEGRADED", "LOST"]
@@ -71,6 +78,7 @@ class Listener:
         self.ref_track_hash = ref_track_hash
         self.memory = ObstacleMemory()          # Half A's notebook: needs EVERY message
         self.car: CarState | None = None        # the newest car state (for PART 2)
+        self.supervisor_state: str | None = None  # the supervisor's newest state (None = no supervisor running)
         self.last_wrong_hash: str | None = None
         self.counts = self._zero()
 
@@ -97,6 +105,10 @@ class Listener:
         self.counts["obstacles"] += 1
         return True
 
+    def on_supervisor_state(self, state: str) -> None:
+        """One /supervisor/state message: just keep the newest state name (NOMINAL, LIMITED, ...)."""
+        self.supervisor_state = state
+
     def _wrong(self, track_hash: str | None) -> bool:
         self.counts["wrong_track"] += 1
         self.last_wrong_hash = track_hash
@@ -115,10 +127,25 @@ class Listener:
             mode = MODE_NAMES[car.mode] if 0 <= car.mode < len(MODE_NAMES) else str(car.mode)
             line += f"s_abs {car.s_abs:7.2f} m  e_y {car.e_y:+.2f} m  vx {car.vx:4.2f} m/s  {mode}"
         line += f" | trust {self.memory.trust()} | cones {len(self.memory.obstacles)}"
+        line += f" | supervisor {self.supervisor_state or 'none'}"
         if c["wrong_track"]:
             line += (f" | WRONG TRACK: {c['wrong_track']} messages dropped (they say {self.last_wrong_hash}, "
                      f"our reference is {self.ref_track_hash})")
         return line
+
+
+def supervisor_cap(cap: SpeedCap, supervisor_state: str | None) -> SpeedCap:
+    """The supervisor's LIMITED state lowers Half A's cap to LIMITED_SPEED_CAP (the lower one wins).
+    Any other state, or no supervisor at all, leaves Half A's cap as it is."""
+    if supervisor_state == "LIMITED" and LIMITED_SPEED_CAP < cap.v_cap:
+        return SpeedCap(LIMITED_SPEED_CAP, "supervisor LIMITED: careful mode")
+    return cap
+
+
+def supervisor_margin(supervisor_state: str | None) -> float:
+    """How far the car's centre keeps from the walls this cycle: wider in the supervisor's LIMITED.
+    Half B builds its corridor with it and T6 checks with it (so its body check stays the real wall's)."""
+    return LIMITED_WALL_MARGIN if supervisor_state == "LIMITED" else WALL_MARGIN
 
 
 @dataclass
@@ -133,6 +160,10 @@ class CycleResult:
     cycle_ms: float
     ko: KeepOuts                # Half A's full handover (the zones themselves, for the drawing)
     window: dict                # Half B's chosen plan on its whole window (8 m every 0.25 m): the LOCAL reference
+    wall_margin: float = WALL_MARGIN   # car centre to wall used this cycle (wider while LIMITED)
+    car: CarState | None = None        # the car state this cycle planned from (for /planning/status)
+    path_found: bool = True            # Half B found a way past every zone (False = NO_WAY: stop before it)
+    half_b_reason: str = ""            # Half B's reason when it fell back to the racing line
 
 
 class Planner:
@@ -174,13 +205,17 @@ class Planner:
             return f"car state {age_s * 1000:.0f} ms old: no cycle"
         t0 = time.perf_counter()
         ko = keep_outs(listener.memory, car, self.track.L, self.track.kappa_at, self.walls)   # Half A zones
-        cap = speed_cap(ko)                                                                     # Half A cap
+        cap = supervisor_cap(speed_cap(ko), listener.supervisor_state)                          # Half A cap
+        margin = supervisor_margin(listener.supervisor_state)                                   # walls - margin
         plan, info = plan_cycle(with_speed_cap(ko, cap), car.s_abs, car.e_y, car.vx, self.ref,   # Half B
                                 self.walls, self.track.kappa_at, memory=self.half_b,
-                                track_hash=car.track_hash, ref_track_hash=self.ref_track_hash)
-        verdict = check_cycle(plan, car.s_abs, car.e_y, car.track_hash, self.ref_track_hash)   # T6
+                                track_hash=car.track_hash, ref_track_hash=self.ref_track_hash,
+                                wall_margin=margin)
+        verdict = check_cycle(plan, car.s_abs, car.e_y, car.track_hash, self.ref_track_hash,   # T6
+                              wall_margin=margin)
         return CycleResult(plan, verdict, cap, ko.trust, len(ko.zones), info["method"],
-                           (time.perf_counter() - t0) * 1000, ko, info["window"])
+                           (time.perf_counter() - t0) * 1000, ko, info["window"], margin,
+                           car, info["path_found"], info.get("reason", ""))
 
     def status_part(self) -> str:
         """The PART 2 half of the status line: the cycles since the last line + the latest one.
@@ -271,6 +306,32 @@ def global_reference_fields(track, ref: PlanningReference, version: int = 1) -> 
     }
 
 
+HARD_FAIL_REASONS = ("NaN", "track mismatch", "body reaches the wall")   # T6 FAIL reasons that mean danger now
+
+
+def status_fields(result: CycleResult | str, ref: PlanningReference) -> dict:
+    """/planning/status for the supervisor (PlanningStatus.msg), field by field, from one cycle's result.
+    A skipped cycle (result = its reason) still gets a message: t6 FAIL (not hard) with the reason.
+    ey_err / epsi_err = the car vs T5's RACING LINE where the car is (not vs this cycle's plan: Half B
+    starts every plan at the car, so that error would always be ~0). The supervisor leaves RECOVERY only
+    when they are small: the car is back on the line the MPC races."""
+    track_hash = ref.meta["track_hash"]
+    if isinstance(result, str):
+        return {"t6": FAIL, "t6_hard_fail": False, "t6_reasons": [f"no cycle: {result}"],
+                "t7": "OK", "t7_reason": "", "track_hash": track_hash,
+                "ey_err_m": float("nan"), "epsi_err_rad": float("nan"),
+                "wall_margin_m": float("nan"), "v_cap_mps": float("nan")}
+    v = result.verdict
+    hard = v.level == FAIL and any(h in r for r in v.reasons for h in HARD_FAIL_REASONS)
+    t7 = "NO_WAY" if not result.path_found else ("OK" if result.trust == FULL else result.trust.upper())
+    car, line = result.car, ref.at(result.car.s_abs)
+    return {"t6": v.level, "t6_hard_fail": hard, "t6_reasons": list(v.reasons),
+            "t7": t7, "t7_reason": result.half_b_reason, "track_hash": track_hash,
+            "ey_err_m": float(car.e_y - line["e_y_ref_m"]),           # car vs the racing line, sideways
+            "epsi_err_rad": float(car.e_psi - line["e_psi_ref_rad"]), # heading (NaN if the state has no e_psi_rad)
+            "wall_margin_m": float(result.wall_margin), "v_cap_mps": float(result.cap.v_cap)}
+
+
 def local_reference_fields(track, ref: PlanningReference, result: CycleResult | str, version: int) -> dict:
     """One cycle -> every field of a LOCAL ReferenceTrajectory (same names as GLOBAL).
 
@@ -323,6 +384,7 @@ def main() -> int:
     from geometry_msgs.msg import Point
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_msgs.msg import String
     from visualization_msgs.msg import Marker, MarkerArray
 
     colours = {"OK": (0.1, 0.8, 0.1), WARN: (1.0, 0.8, 0.0), FAIL: (1.0, 0.1, 0.1)}
@@ -370,6 +432,8 @@ def main() -> int:
             super().__init__("planning")
             self.create_subscription(StateEstimate, STATE_TOPIC, self.on_state, 10)
             self.create_subscription(ObstacleArray, OBSTACLE_TOPIC, self.on_obstacles, 10)
+            self.create_subscription(String, SUPERVISOR_STATE_TOPIC,
+                                     lambda msg: listener.on_supervisor_state(msg.data), 10)
             self.create_timer(CYCLE_S, self.run_cycle)
             self.create_timer(PRINT_EVERY_S, self.print_status)
             self.last_print = self.get_clock().now()
@@ -397,6 +461,10 @@ def main() -> int:
                 self.ReferenceTrajectory = importlib.import_module(f"{MSG_PACKAGE}.msg").ReferenceTrajectory
                 self.local_pub = self.create_publisher(self.ReferenceTrajectory, LOCAL_REFERENCE_TOPIC, 10)
                 self.local_version = 0
+            self.status_pub = None
+            if PUBLISH_STATUS:
+                self.PlanningStatus = importlib.import_module(f"{MSG_PACKAGE}.msg").PlanningStatus
+                self.status_pub = self.create_publisher(self.PlanningStatus, STATUS_TOPIC, 10)
             self.get_logger().info(f"reference {REFERENCE} on track {track.track_id} (track_hash "
                                    f"{listener.ref_track_hash}); listening to {STATE_TOPIC} and {OBSTACLE_TOPIC}; "
                                    f"a cycle every {CYCLE_S} s")
@@ -412,6 +480,13 @@ def main() -> int:
                 for name, value in plain(local_reference_fields(track, ref, result, self.local_version)).items():
                     setattr(m, name, value)
                 self.local_pub.publish(m)
+            if self.status_pub is not None:             # skipped cycles too: t6 FAIL + why
+                m = self.PlanningStatus()
+                m.header.stamp = now.to_msg()
+                m.header.frame_id = "map"
+                for name, value in status_fields(result, ref).items():
+                    setattr(m, name, value)
+                self.status_pub.publish(m)
             if self.marker_pub is not None:
                 d = None if isinstance(result, str) else drawing(track, result)
                 self.marker_pub.publish(cycle_markers(now.to_msg(), d))

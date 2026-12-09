@@ -37,19 +37,22 @@ class Window:
     kappa_ref: np.ndarray    # (M,) racing line curvature
     v_ref: np.ndarray        # (M,) T5 speed
     kappa_c: np.ndarray      # (M,) centre-line curvature
-    lo: np.ndarray           # (M,) right edge for the car's centre: -w_right + WALL_MARGIN
-    hi: np.ndarray           # (M,) left edge: w_left - WALL_MARGIN
+    lo: np.ndarray           # (M,) right edge for the car's centre: -w_right + margin
+    hi: np.ndarray           # (M,) left edge: w_left - margin
 
 
-def window(s_car: float, ref, walls, kappa_at, h: float = H, ds: float = DS) -> Window:
+def window(s_car: float, ref, walls, kappa_at, h: float = H, ds: float = DS,
+           margin: float = WALL_MARGIN) -> Window:
     """ref = PlanningReference (t5_reference.loader); walls(s) -> (w_left, w_right); kappa_at(s) -> centre-line
-    curvature (apex_track's track.width_at / track.kappa_at). All three wrap the lap themselves."""
+    curvature (apex_track's track.width_at / track.kappa_at). All three wrap the lap themselves.
+    margin = how far the car's centre keeps from the walls: WALL_MARGIN normally, more when the
+    supervisor says LIMITED (planning_node's LIMITED_WALL_MARGIN)."""
     s = s_car + ds * np.arange(int(round(h / ds)) + 1)
     r = ref.at(s)
     w_left, w_right = walls(s)
     return Window(s, np.asarray(r["e_y_ref_m"]), np.asarray(r["e_psi_ref_rad"]), np.asarray(r["kappa_ref_1pm"]),
                   np.asarray(r["v_ref_mps"]), np.asarray(kappa_at(s), dtype=float),
-                  -(np.asarray(w_right, dtype=float) - WALL_MARGIN), np.asarray(w_left, dtype=float) - WALL_MARGIN)
+                  -(np.asarray(w_right, dtype=float) - margin), np.asarray(w_left, dtype=float) - margin)
 
 
 def blocked(z, s_lo: float, s_hi: float, e: np.ndarray, widen: float = EXTRA_WIDEN_M,

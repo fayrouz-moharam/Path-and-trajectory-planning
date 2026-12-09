@@ -62,6 +62,20 @@ def test_car_slightly_outside_is_only_a_warning():
     assert v.level == "WARN" and "body still clear" in v.reasons[0]
 
 
+@pytest.mark.parametrize("e_y, expected", [
+    (0.40, "OK"),       # inside both corridors
+    (0.50, "OK"),       # outside the LIMITED corridor (0.45) but inside the normal one (0.55): Half B steers it in
+    (0.60, "WARN"),     # outside the normal corridor, body still clear of the wall (0.80)
+    (0.67, "FAIL")])    # body (0.67 + 0.15) past the wall
+def test_limited_margin_judges_the_car_against_the_real_wall(e_y, expected):
+    """Walls at +-0.80. Normal corridor = walls - 0.25 (+-0.55); LIMITED corridor = walls - 0.35 (+-0.45).
+    The same car position gets the same verdict in both: the narrower corridor never causes a false FAIL."""
+    p = good_plan()
+    limited = replace(p, e_y_min=p.e_y_min + 0.10, e_y_max=p.e_y_max - 0.10)
+    assert check_cycle(p, 10.0, e_y, H, H).level == expected
+    assert check_cycle(limited, 10.0, e_y, H, H, wall_margin=0.35).level == expected
+
+
 def test_fail_beats_warn():
     v = verdict(e_y=0.60, track_hash="other")          # one WARN reason + one FAIL reason
     assert v.level == "FAIL" and "track mismatch" in v.reasons[0] and "still clear" in v.reasons[-1]

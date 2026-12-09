@@ -81,6 +81,7 @@ def test_state_from_ros_reads_a_live_message():
                           std_vy_mps=0.02, std_r_radps=0.01, std_e_y_m=0.04, std_e_psi_rad=0.01,
                           mode=1, flags=16, valid_for_ms=50)
     assert state_from_ros(msg) == CarState(5_000_000, 52.3, 5.01, -0.12, 2.5, 1, 16, "15f62f337c4c8787")
+    assert state_from_ros(msg).e_psi == 0.02                                    # read for /planning/status
 
 
 def test_a_recorded_state_has_no_track_hash(tmp_path):

@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import csv
 import heapq
+import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
@@ -66,12 +67,15 @@ class CarState:
     mode: int                # MODE_INIT / OK / DEGRADED / LOST
     flags: int
     track_hash: str | None = None    # live messages only (the CSV recordings don't have it)
+    e_psi: float = field(default=math.nan, compare=False)   # heading vs the centre line [rad] (live: e_psi_rad;
+                                                            # for /planning/status; NaN != NaN, so not compared)
 
 
 def state_from_ros(msg) -> CarState:
     """A live apex_msgs/StateEstimate -> CarState (attribute names from the contract; no ROS import)."""
     return CarState(int(msg.stamp_us), float(msg.s_abs_m), float(msg.s_track_m), float(msg.e_y_m),
-                    float(msg.vx_mps), int(msg.mode), int(msg.flags), str(msg.track_hash))
+                    float(msg.vx_mps), int(msg.mode), int(msg.flags), str(msg.track_hash),
+                    float(getattr(msg, "e_psi_rad", math.nan)))
 
 
 def obstacles_from_ros(msg) -> ObstacleMessage:

@@ -10,8 +10,10 @@ import pytest
 
 import planning_node
 from planning_node import (SOURCE_GLOBAL, SOURCE_LOCAL, Listener, Planner, drawing, global_reference_fields,
-                           local_reference_fields, plain, racing_line_xy, to_map)
+                           local_reference_fields, plain, racing_line_xy, status_fields, supervisor_cap, supervisor_margin,
+                           to_map)
 from t7_avoidance.perception_obstacles import FULL, INCOMPLETE, STALE, STATUS_OK
+from t7_avoidance.speed_policy import SpeedCap
 
 OURS, OTHER = "15f62f337c4c8787", "a44e46d238cf50c2"       # closed1, Levine
 
@@ -145,6 +147,69 @@ def test_status_part_reports_the_last_cycle(closed1):
     line = P.status_part()
     assert line.startswith("cycles 1 (skipped 0, WARN 0, FAIL 0)") and "last: OK" in line and "cap 6.00" in line
     assert P.counts["cycles"] == 0                                    # counting started again
+
+
+# ---------------------------------------------------------------- the supervisor's LIMITED state (step 9)
+
+def test_supervisor_cap_only_lowers_in_limited():
+    six, one = SpeedCap(6.0, "clear"), SpeedCap(1.0, "cone ahead")
+    assert supervisor_cap(six, "LIMITED") == SpeedCap(2.0, "supervisor LIMITED: careful mode")
+    assert supervisor_cap(one, "LIMITED") == one                       # Half A's lower cap still wins
+    for other in ("NOMINAL", "RECOVERY", "STANDBY", None):             # None = no supervisor running
+        assert supervisor_cap(six, other) == six
+
+
+def test_listener_keeps_the_newest_supervisor_state():
+    L = Listener(OURS)
+    assert L.supervisor_state is None and "supervisor none" in L.status_line(1.0)
+    L.on_supervisor_state("NOMINAL")
+    L.on_supervisor_state("LIMITED")
+    assert L.supervisor_state == "LIMITED" and "supervisor LIMITED" in L.status_line(1.0)
+
+
+def test_limited_slows_the_whole_plan(closed1):
+    track, ref = closed1
+    L, P = Listener(ref.meta["track_hash"]), Planner(track, ref)
+    t = drive(track, ref, L, 4.0, 10.0)
+    L.on_supervisor_state("LIMITED")
+    r = P.cycle(L, t + 10_000)
+    assert r.cap.v_cap == 2.0 and "supervisor LIMITED" in r.cap.reason
+    assert r.plan.v_cap == 2.0 and np.all(r.plan.v_ref <= 2.0 + 1e-9)
+    L.on_supervisor_state("NOMINAL")                                   # back to normal racing
+    assert P.cycle(L, t + 20_000).cap.v_cap == 6.0
+
+
+def test_supervisor_margin():
+    assert supervisor_margin("LIMITED") == 0.35
+    for other in ("NOMINAL", "RECOVERY", None):
+        assert supervisor_margin(other) == 0.25
+
+
+def test_limited_lap_on_the_racing_line_never_fails(closed1):
+    """The apex case: the racing line touches the normal corridor (0.25 m from the wall). In LIMITED the
+    corridor is 0.10 m narrower on each side, yet a car still on the racing line gets no FAIL (and no extra
+    WARN): the body is judged against the real wall. A whole lap, a cycle every 0.1 m."""
+    track, ref = closed1
+    verdicts = {}
+    for state in ("NOMINAL", "LIMITED"):
+        L, P = Listener(ref.meta["track_hash"]), Planner(track, ref)
+        L.on_supervisor_state(state)
+        levels, widths, t = [], [], 0
+        for s in np.arange(0.0, track.L, 0.1):
+            r = ref.at(s)
+            L.on_state_msg(SimpleNamespace(stamp_us=t, s_abs_m=s, s_track_m=s, e_y_m=float(r["e_y_ref_m"]),
+                                           vx_mps=float(r["v_ref_mps"]), mode=1, flags=0,
+                                           track_hash=ref.meta["track_hash"]))
+            L.on_obstacles_msg(obstacles(t, track_hash=ref.meta["track_hash"]))
+            res = P.cycle(L, t + 10_000)
+            levels.append(res.verdict.level)
+            widths.append(res.plan.e_y_max[1] - res.plan.e_y_min[1])
+            assert res.wall_margin == (0.35 if state == "LIMITED" else 0.25)
+            t += 100_000
+        verdicts[state] = (levels, np.array(widths))
+    assert "FAIL" not in verdicts["LIMITED"][0]
+    assert verdicts["LIMITED"][0] == verdicts["NOMINAL"][0]                     # same lights all lap
+    assert np.allclose(verdicts["NOMINAL"][1] - verdicts["LIMITED"][1], 0.20)  # 0.10 m narrower each side
 
 
 # ---------------------------------------------------------------- the debug drawing (map x, y for RViz)
@@ -338,3 +403,83 @@ def test_local_reference_skipped_cycle_is_invalid_and_empty(closed1):
     f = plain(local_reference_fields(track, ref, "car state 120 ms old: no cycle", version=3))
     assert set(f) == AGREED_FIELDS and not f["valid"] and f["reason"] == "car state 120 ms old: no cycle"
     assert f["s_m"] == [] and f["v_ref_mps"] == [] and f["version"] == 3
+
+
+# ---------------------------------------------------------------- /planning/status for the supervisor (step 10)
+
+def msg_field_names(name):
+    msg = Path(__file__).resolve().parents[1] / "ros" / "apex_planning_msgs" / "msg" / name
+    names = set()
+    for line in msg.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"\s*([A-Za-z0-9_/\[\]]+)\s+([a-z][a-z0-9_]*)\s*(#|$)", line)
+        if m:
+            names.add(m.group(2))
+    return names
+
+
+def test_status_msg_file_and_status_fields_agree(closed1):
+    track, ref = closed1
+    L, P = Listener(ref.meta["track_hash"]), Planner(track, ref)
+    t = drive(track, ref, L, 4.0, 10.0)
+    f = status_fields(P.cycle(L, t + 10_000), ref)
+    assert set(f) | {"header"} == msg_field_names("PlanningStatus.msg")
+
+
+def test_status_on_a_clear_track(closed1):
+    track, ref = closed1
+    L, P = Listener(ref.meta["track_hash"]), Planner(track, ref)
+    t = drive(track, ref, L, 4.0, 10.0)                              # on the racing line, trust full
+    f = status_fields(P.cycle(L, t + 10_000), ref)
+    assert f["t6"] == "OK" and not f["t6_hard_fail"] and f["t6_reasons"] == []
+    assert f["t7"] == "OK" and f["track_hash"] == ref.meta["track_hash"]
+    assert abs(f["ey_err_m"]) < 0.02                                  # the car is where the plan wants it
+    assert np.isnan(f["epsi_err_rad"])                                # the fake state has no e_psi_rad
+    assert f["wall_margin_m"] == 0.25 and f["v_cap_mps"] == 6.0
+
+
+def test_status_heading_error_and_limited(closed1):
+    track, ref = closed1
+    L, P = Listener(ref.meta["track_hash"]), Planner(track, ref)
+    t = drive(track, ref, L, 4.0, 10.0)
+    r = ref.at(10.0)
+    L.on_state_msg(SimpleNamespace(stamp_us=t + 5_000, s_abs_m=10.0, s_track_m=10.0, e_y_m=float(r["e_y_ref_m"]) + 0.1,
+                                   vx_mps=2.0, mode=1, flags=0, track_hash=ref.meta["track_hash"],
+                                   e_psi_rad=float(r["e_psi_ref_rad"]) + 0.2))
+    L.on_supervisor_state("LIMITED")
+    f = status_fields(P.cycle(L, t + 10_000), ref)
+    assert abs(f["ey_err_m"] - 0.1) < 0.02 and abs(f["epsi_err_rad"] - 0.2) < 0.02
+    assert f["wall_margin_m"] == 0.35 and f["v_cap_mps"] == 2.0
+
+
+def test_status_skipped_cycle_is_a_soft_fail():
+    f = status_fields("waiting for the car", FAKE_REF)
+    assert f["t6"] == "FAIL" and not f["t6_hard_fail"] and "waiting for the car" in f["t6_reasons"][0]
+    assert np.isnan(f["ey_err_m"]) and np.isnan(f["epsi_err_rad"])
+
+
+FAKE_REF = SimpleNamespace(meta={"track_hash": OURS}, at=lambda s: {"e_y_ref_m": 0.0, "e_psi_ref_rad": 0.0})
+
+
+def fake_result(level, reasons, path_found=True, trust=FULL):
+    return SimpleNamespace(verdict=SimpleNamespace(level=level, reasons=reasons), path_found=path_found,
+                           trust=trust, half_b_reason="" if path_found else "no way past: stop before s 13.00",
+                           car=SimpleNamespace(s_abs=3.0, e_y=0.0, e_psi=0.0), wall_margin=0.25,
+                           cap=SpeedCap(6.0, "clear"))
+
+
+@pytest.mark.parametrize("reasons, hard", [
+    (["track mismatch: StateEstimate a, reference b"], True),
+    (["a number is NaN / inf in the car's state or the preview"], True),
+    (["car 22.0 cm outside its corridor at s 3.00: its body reaches the wall"], True),
+    (["curvature +1.60 1/m at s 3.00 is sharper than the car can steer"], False),
+    (["corridor only 3.0 cm wide at s 3.00"], False)])
+def test_hard_fail_only_for_the_dangerous_reasons(reasons, hard):
+    assert status_fields(fake_result("FAIL", reasons), FAKE_REF)["t6_hard_fail"] is hard
+
+
+def test_t7_word():
+    assert status_fields(fake_result("OK", []), FAKE_REF)["t7"] == "OK"
+    assert status_fields(fake_result("OK", [], trust=INCOMPLETE), FAKE_REF)["t7"] == "INCOMPLETE"
+    assert status_fields(fake_result("OK", [], trust=STALE), FAKE_REF)["t7"] == "STALE"
+    f = status_fields(fake_result("OK", [], path_found=False), FAKE_REF)
+    assert f["t7"] == "NO_WAY" and "no way past" in f["t7_reason"]
