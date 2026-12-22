@@ -14,14 +14,14 @@ import numpy as np
 
 # ================================================================ LIMITS
 # Control's shared SYNTHETIC vehicle ("Planning -> Control Interface Alignment v2", 2026-10-19).
-# Not measured values. Replace with the shared vehicle_limits.yaml once it exists.
+# Not measured, except STEER_MAX and WHEELBASE. Replace with the shared vehicle_limits.yaml once it exists.
 MU = 1.0                 # tyre-road friction
 G = 9.81                 # m/s^2
 A_ACCEL_MAX = 2.0        # m/s^2, longitudinal input upper bound (+2)
 A_BRAKE_MAX = 3.0        # m/s^2, longitudinal input lower bound (-3), as a positive number
-STEER_MAX = 0.40         # rad, steering angle
+STEER_MAX = 0.3316       # rad, steering angle, measured on the car (19 deg)
 STEER_RATE_MAX = 1.0     # rad/s, steering slew
-WHEELBASE = 0.30         # m
+WHEELBASE = 0.257        # m, measured on the car
 V_MIN, V_MAX = 0.5, 6.0  # m/s, shared synthetic speed domain
 WALL_MARGIN = 0.25       # m, car centre to wall: half width 0.15 + buffer 0.10 (planning's provisional value)
 # =======================================================================

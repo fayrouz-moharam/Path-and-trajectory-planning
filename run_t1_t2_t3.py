@@ -43,12 +43,12 @@ LOG_PATH = Path("out/gym_spielberg/log.jsonl")
 # T2
 SMOOTHING_SIGMA_M = 0.2       # Gaussian smoothing of the T1 centerline; T3 starts from this line (0 = off)
 
-# T3 (spec placeholders until the vehicle team gives real numbers)
+# T3 (steering and wheelbase measured on the car, CAR_WIDTH still a placeholder)
 CAR_WIDTH = 0.30              # m
 SAFETY_BUFFER = 0.10          # m, extra distance kept from the walls (tracking / localisation error;
                               #   perception: position p95 4-8 cm, wall widths +-3.5 cm)
-MAX_STEER = 0.4               # rad
-WHEELBASE = 0.30              # m
+MAX_STEER = 0.3316            # rad, measured on the car (19 deg)
+WHEELBASE = 0.257             # m, measured on the car
 STATION_SPACING = 0.15        # m between optimisation stations
 FINAL_SPACING = 0.10          # m between points in racing_line.csv
 # =======================================================================

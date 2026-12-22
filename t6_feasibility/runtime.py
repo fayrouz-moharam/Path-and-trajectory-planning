@@ -22,7 +22,7 @@ HALF_CAR = 0.15                          # m: car centre to its side
 BODY_SLACK = WALL_MARGIN - HALF_CAR      # m: car centre may be this far outside its corridor before its body
                                          #    reaches a wall (the 0.10 m buffer): up to here WARN, beyond FAIL
                                          #    (with another corridor margin: wall_margin - HALF_CAR, see check_cycle)
-KAPPA_MAX = math.tan(STEER_MAX) / WHEELBASE   # 1/m, sharpest curvature the wheels can steer (1.41)
+KAPPA_MAX = math.tan(STEER_MAX) / WHEELBASE   # 1/m, sharpest curvature the wheels can steer (1.34)
 PREVIEW_STEPS = 8        # control's preview: 8 steps ...
 PREVIEW_DT = 0.1         # ... of 0.1 s (their 10 Hz release, 0.8 s ahead)
 # =======================================================================

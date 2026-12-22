@@ -55,7 +55,7 @@ def _zigzag_kappa():
 BROKEN = [
     ("speed max", dict(v=6.5)),
     ("speed min", dict(v=0.4)),
-    ("steering angle", dict(kappa=np.full(N, 2.0), v=1.0)),            # 2 1/m > tan(0.4)/0.3 = 1.41
+    ("steering angle", dict(kappa=np.full(N, 2.0), v=1.0)),            # 2 1/m > tan(0.3316)/0.257 = 1.34
     ("steering rate", dict(kappa=_zigzag_kappa())),
     ("sideways acceleration", dict(v=5.6)),                             # 5.6^2 / 2.7 = 11.6 > 9.81
     ("acceleration", dict(v=_speed_jump())),
