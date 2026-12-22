@@ -56,7 +56,12 @@ class GapPlanner:
         self.speed_max = profile.backup["max_reference_speed_mps"]
         self.lateral_accel = profile.backup["curvature_accel_mps2"]
         self.brake = profile.backup["max_brake_mps2"]
+        self.lidar_y = self.lidar_yaw = 0.0
         self.previous_aim = 0.0
+
+    def set_mount(self, x_from_rear_axle, y, yaw):
+        """Where the LiDAR really sits on the car: metres ahead of the rear axle, metres left, radians left."""
+        self.lidar_x, self.lidar_y, self.lidar_yaw = x_from_rear_axle, y, yaw
 
     def plan(self, scan, limit_steering):
         # 1. angle of every beam, clean the values, keep the front view
@@ -65,6 +70,13 @@ class GapPlanner:
         ranges[np.isposinf(ranges)] = self.max_range  # inf = hit nothing = far away
         ranges[np.isnan(ranges)] = 0.0  # nan = unknown = blocked (safer)
         ranges = np.clip(ranges, 0.0, self.max_range)
+        # The LiDAR can be turned on its mount: from here on, angle 0 = straight ahead of the CAR, not of the LiDAR.
+        if self.lidar_yaw:
+            angles = angles + self.lidar_yaw
+            angles = np.where(angles > math.pi, angles - 2 * math.pi, angles)
+            angles = np.where(angles < -math.pi, angles + 2 * math.pi, angles)
+            order = np.argsort(angles, kind="stable")  # beams that crossed "straight behind" change ends
+            angles, ranges = angles[order], ranges[order]
         all_angles, all_ranges = angles, ranges  # whole scan for fit and forward arc checks
         front = np.abs(angles) <= self.fov
         angles, ranges = angles[front], ranges[front]
@@ -158,8 +170,8 @@ class GapPlanner:
     def in_strip(self, angles, ranges, direction, half_width, length):
         """True for every scan point inside the strip: 0 < along < length, |across| < half_width,
         where along/across are measured along the line from the car toward `direction`."""
-        along = ranges * np.cos(angles - direction)
-        across = ranges * np.sin(angles - direction)
+        along = ranges * np.cos(angles - direction) + self.lidar_y * math.sin(direction)
+        across = ranges * np.sin(angles - direction) + self.lidar_y * math.cos(direction)  # from the car's centre
         return (ranges > 0) & (along > 0) & (along < length) & (np.abs(across) < half_width)
 
     def free_along_arc(self, angles, ranges, steering, half_width):
@@ -168,7 +180,7 @@ class GapPlanner:
         x = (
             ranges * np.cos(angles) + self.lidar_x
         )  # scan points in the car frame (rear axle = 0, 0)
-        y = ranges * np.sin(angles)
+        y = ranges * np.sin(angles) + self.lidar_y
         ok = ranges > 0
         if abs(steering) < 1e-3:  # straight: the strip in front of the car
             near = ok & (x > self.lidar_x) & (np.abs(y) < half_width)

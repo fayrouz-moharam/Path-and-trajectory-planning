@@ -1,0 +1,2 @@
+# the nodes check the SHA-256 of these files, so Git must never change their line endings
+apex_backup/config/*.json -text

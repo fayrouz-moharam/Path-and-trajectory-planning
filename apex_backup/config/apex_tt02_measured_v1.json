@@ -1,0 +1,109 @@
+{
+  "schema": "apex.vehicle.shared/1",
+  "profile_id": "apex-tt02-measured/1",
+  "qualification": "synthetic_only",
+  "commands": {
+    "fields": [
+      "delta_rad",
+      "a_cmd_mps2"
+    ],
+    "definition": "equivalent front road-wheel angle and net body-x tire force divided by vehicle mass",
+    "coordinates": "CG; body x forward/y left; yaw CCW; SI; vx,vy,r,e_psi,s_abs,e_y"
+  },
+  "physical": {
+    "mass": 2.0,
+    "yaw_inertia": 0.025,
+    "wheelbase": 0.257,
+    "lf": 0.1285,
+    "lr": 0.1285,
+    "cg_height": 0.04,
+    "vehicle_width": null,
+    "vehicle_length": null,
+    "front_cornering_stiffness": 45.0,
+    "rear_cornering_stiffness": 45.0,
+    "tire_road_friction_coefficient": 1.0,
+    "maximum_steering_angle": 0.3316,
+    "maximum_steering_rate": 1.0,
+    "maximum_acceleration": 2.0,
+    "maximum_braking_deceleration": 3.0,
+    "maximum_speed": 6.0
+  },
+  "sensor_geometry": {
+    "lidar_x_from_rear_axle_m": 0.154,
+    "lidar_y_from_center_m": -0.006,
+    "lidar_yaw_rad": -0.0698
+  },
+  "tire": {
+    "model": "reduced_pacejka_circle_v2",
+    "longitudinal_allocation": "normal_load_proportional_body_x",
+    "front_shape": 1.3,
+    "rear_shape": 1.3,
+    "demand_margin": 0.0001
+  },
+  "model_assumptions": [
+    "level road",
+    "constant friction coefficient",
+    "ideal instantaneous longitudinal tire force allocation",
+    "rate-limited steering",
+    "unidentified drag and actuator dynamics"
+  ],
+  "nominal": {
+    "min_vx_mps": 0.5,
+    "horizon_steps": 8,
+    "prediction_dt_s": 0.1,
+    "prediction_substeps": 4,
+    "tracker_dt_s": 0.01,
+    "ASAP_R_reserves": {
+      "utilization": 0.8,
+      "steering": 0.9,
+      "steering_rate": 0.9,
+      "longitudinal": 0.9
+    }
+  },
+  "backup": {
+    "max_reference_speed_mps": 2.0,
+    "max_drive_mps2": 0.75,
+    "max_brake_mps2": 2.0,
+    "proportional_gain_per_s": 1.5,
+    "curvature_accel_mps2": 2.0,
+    "max_scan_age_s": 0.4,
+    "max_speed_age_s": 0.1,
+    "max_proposal_hold_s": 0.1,
+    "fixture_geometry": {
+      "width_m": 0.3,
+      "lidar_x_from_rear_axle_m": 0.275,
+      "basis": "upstream ros_backup assumptions for synthetic software checks only"
+    }
+  },
+  "startup": {
+    "reference_speed_mps": 0.8,
+    "max_duration_s": 4.0,
+    "max_travel_m": 2.5,
+    "grant_response_s": 0.25,
+    "max_actuator_status_age_s": 0.2
+  },
+  "measured_on_car": {
+    "wheelbase_m": 0.257,
+    "track_m": 0.157,
+    "wheel_diameter_m": 0.068,
+    "ground_clearance_m": [
+      0.02,
+      0.025
+    ],
+    "spring_length_free_m": 0.065,
+    "spring_length_compressed_m": 0.055,
+    "maximum_steering_angle_rad": 0.3316,
+    "lidar": "position and yaw: grad-perception sensor_mounts_car.yaml, 21 Dec 2026"
+  },
+  "notes": [
+    "Copy of Control's apex_shared_synthetic_v1.json with the values measured on the car. Backup, Supervisor and Control must load this same file (same SHA-256).",
+    "lf and lr assume a 50/50 weight split until the axles are weighed.",
+    "Everything not listed in measured_on_car is still Control's synthetic value (mass, inertia, tyres, steering rate, acceleration). The loader accepts only qualification synthetic_only.",
+    "max_scan_age_s is 0.4 instead of 0.2: the LiDAR gives 7.7 scans per second, one lost scan already takes 0.26 s."
+  ],
+  "derived_from": {
+    "file": "MPC_Controller_v1_IronManStyle configs/vehicles/apex_shared_synthetic_v1.json",
+    "commit": "dc7dab9ed5161d861269c12b28b0bda1ad02ad01",
+    "sha256": "40a75496b1f112cca0c5ef07575c0eb680e47d552edcdc581c9dc81e9996793a"
+  }
+}

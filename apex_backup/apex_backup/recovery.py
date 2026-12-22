@@ -99,6 +99,8 @@ class Recovery:
         self.speed_stamp = None
         self.scan_stamp = None
         self.last_scan_valid = False
+        self.last_scan = None
+        self.mounted = False  # True once the LiDAR position is known from TF
         self.sequence = 0
         self.latest = None
         self.launch = None
@@ -113,6 +115,17 @@ class Recovery:
             self.launch = self.last_launch = grant
         elif not active and self.launch == grant:
             self.launch = None
+
+    def set_mount(self, transform):
+        """LiDAR pose from TF (base_link -> laser). base_link is the centre of gravity (Fatma's convention), the gap
+        geometry counts from the rear axle, so lr is added: TF and the vehicle profile must use the same lr."""
+        t, q = transform.translation, transform.rotation
+        up = 1 - 2 * (q.x * q.x + q.y * q.y)
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        if not all(math.isfinite(v) for v in (t.x, t.y, yaw)) or up < 0.98:  # tilted > 11 deg or upside down
+            raise ValueError("LiDAR mount is not level: check the base_link -> laser transform")
+        self.gap.set_mount(t.x + self.profile.physical["lr"], t.y, yaw)
+        self.mounted = True
 
     def expires(self, stamp, key):
         return stamp + round(self.settings[key] * NS)
@@ -172,8 +185,18 @@ class Recovery:
         except (AttributeError, TypeError, ValueError, OverflowError):
             self.last_scan_valid = False
             return self.stop(now, "LIDAR_INVALID")
-        self.scan_stamp, self.last_scan_valid = stamp, True
-        _, speed_ok, anchor = self.readiness(now)
+        self.scan_stamp, self.last_scan_valid, self.last_scan = stamp, True, msg
+        return self.propose(now)
+
+    def propose(self, now):
+        """Plan on the newest scan with the newest speed and steering. Called on every scan and by the 50 Hz
+        timer: the LiDAR gives ~7 scans per second (143 ms), longer than one proposal may live (100 ms)."""
+        msg, stamp = self.last_scan, self.scan_stamp
+        lidar_ok, speed_ok, anchor = self.readiness(now)
+        if not lidar_ok:
+            return self.watchdog(now)
+        if not self.mounted:
+            return self.stop(now, "LIDAR_TF_UNAVAILABLE")
         if not speed_ok:
             return self.stop(now, "SPEED_UNAVAILABLE")
         if anchor is None:
